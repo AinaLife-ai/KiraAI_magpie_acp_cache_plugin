@@ -5,3 +5,6 @@ __pycache__/
 .ruff_cache/
 .DS_Store
 Thumbs.db
+
+# 运行期数据（日志 / 配置 / jwt），由框架在 cwd 下生成
+data/
