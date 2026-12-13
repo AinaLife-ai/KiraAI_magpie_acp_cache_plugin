@@ -23,6 +23,18 @@ from types import SimpleNamespace
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 
 
+def _usage_get(usage, key):
+    """Read one token field from either generation's usage shape.
+
+    3.4: dict；3.5.0+: core.provider.TokenUsage（dataclass）。
+    测试只关心"值有没有被合并进来"，不应绑死容器类型。
+    """
+    if usage is None:
+        return None
+    if isinstance(usage, dict):
+        return usage.get(key)
+    return getattr(usage, key, None)
+
 def _find_kiraai_root() -> Path:
     env_root = os.environ.get("KIRAAI_ROOT")
     if env_root and (Path(env_root) / "core").is_dir():
@@ -42,10 +54,23 @@ if str(KIRAAI_ROOT) not in sys.path:
 if not (Path.cwd() / "data").is_dir() and (KIRAAI_ROOT / "data").is_dir():
     os.chdir(KIRAAI_ROOT)
 
+# 组件包必须按 **manifest 里的 plugin_id** 注册，与克隆目录名无关
+# （否则 clone 成 KiraAI_magpie_acp_cache_plugin 时 `import plugins.kira_...` 会失败）。
+_PLUGIN_ID = json.loads((PLUGIN_DIR / "manifest.json").read_text(encoding="utf-8"))["plugin_id"]
+
 if "plugins" not in sys.modules:
     pkg = types.ModuleType("plugins")
     pkg.__path__ = [str(PLUGIN_DIR.parent), str(KIRAAI_ROOT / "data" / "plugins")]
     sys.modules["plugins"] = pkg
+
+for _alias in {_PLUGIN_ID, PLUGIN_DIR.name}:
+    _name = f"plugins.{_alias}"
+    if _name not in sys.modules:
+        _mod = types.ModuleType(_name)
+        _mod.__path__ = [str(PLUGIN_DIR)]
+        sys.modules[_name] = _mod
+
+PKG = f"plugins.{_PLUGIN_ID}"
 
 from core.agent.message import OpenAIMessage  # noqa: E402
 from core.config.config_field import build_fields  # noqa: E402
@@ -54,23 +79,23 @@ from core.provider.openai_compatible import OpenAICompatibleLLMClient  # noqa: E
 from core.provider.src.anthropic.model_clients import (  # noqa: E402
     AnthropicCompatibleLLMClient,
 )
-from plugins.kira_magpie_acp_cache import main as plugin_main_mod  # noqa: E402
-from plugins.kira_magpie_acp_cache.ledger import (  # noqa: E402
-    ACPSessionLedger,
-    MAX_ACTIVE_LEDGERS,
-    message_fingerprint,
-)
-from plugins.kira_magpie_acp_cache.main import MagpieACPCachePlugin  # noqa: E402
-from plugins.kira_magpie_acp_cache.matcher import (  # noqa: E402
-    PluginSettings,
-    apply_anthropic_effort,
-    apply_openai_effort,
-    is_target_client,
-    resolve_target_effort,
-)
-from plugins.kira_magpie_acp_cache.stream_usage import (  # noqa: E402
-    merge_anthropic_usage,
-)
+import importlib  # noqa: E402
+
+plugin_main_mod = importlib.import_module(f"{PKG}.main")
+_ledger_mod = importlib.import_module(f"{PKG}.ledger")
+ACPSessionLedger = _ledger_mod.ACPSessionLedger
+MAX_ACTIVE_LEDGERS = _ledger_mod.MAX_ACTIVE_LEDGERS
+message_fingerprint = _ledger_mod.message_fingerprint
+MagpieACPCachePlugin = plugin_main_mod.MagpieACPCachePlugin
+_matcher_mod = importlib.import_module(f"{PKG}.matcher")
+PluginSettings = _matcher_mod.PluginSettings
+apply_anthropic_effort = _matcher_mod.apply_anthropic_effort
+apply_openai_effort = _matcher_mod.apply_openai_effort
+is_target_client = _matcher_mod.is_target_client
+resolve_target_effort = _matcher_mod.resolve_target_effort
+merge_anthropic_usage = importlib.import_module(
+    f"{PKG}.stream_usage"
+).merge_anthropic_usage
 
 
 def _sim_agy_conv_key(wire_messages: list[dict]) -> str:
@@ -606,9 +631,9 @@ def test_plugin_end_to_end_anthropic_and_accelerator_proxy_composition():
                             usage = ch.usage
                     return LLMResponse(
                         "".join(text_p),
-                        input_tokens=(usage or {}).get("input_tokens"),
-                        output_tokens=(usage or {}).get("output_tokens"),
-                        cached_tokens=(usage or {}).get("cached_tokens"),
+                        input_tokens=_usage_get(usage, "input_tokens"),
+                        output_tokens=_usage_get(usage, "output_tokens"),
+                        cached_tokens=_usage_get(usage, "cached_tokens"),
                     )
 
             # Turn 1
@@ -974,7 +999,8 @@ def test_sidebar_webui_page_assets_and_bindings():
     from webui.plugin_bindings import PluginWebBindings
 
     manifest = json.loads((PLUGIN_DIR / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["version"] == "1.2.3"
+    assert manifest["version"] == plugin_main_mod.PLUGIN_VERSION, (
+        manifest["version"], plugin_main_mod.PLUGIN_VERSION)
     assert (PLUGIN_DIR / "icon.svg").is_file()
     svg_text = (PLUGIN_DIR / "icon.svg").read_text(encoding="utf-8")
     assert "<svg" in svg_text and "currentColor" in svg_text
@@ -1146,7 +1172,7 @@ def test_webui_api_endpoints_and_settings_hot_reload():
             )
 
             status = await plugin.api_status()
-            assert status["version"] == "1.2.3"
+            assert status["version"] == plugin_main_mod.PLUGIN_VERSION
             assert status["summary"]["active_sessions"] == 1
             assert status["summary"]["avg_cache_hit_rate"] == 85.0
             assert status["summary"]["usage_cache_read_total"] == 8500
@@ -1299,10 +1325,10 @@ def test_unlimited_defaults_and_context_overflow_self_healing():
 def test_v120_one_time_config_migration():
     """Verify strictly one-time migration of legacy v1.0/v1.1 caps without clobbering future edits."""
     import tempfile
-    from plugins.kira_magpie_acp_cache.config_migrations import (
-        marker_applied,
-        run_v120_migration,
-    )
+    from importlib import import_module
+    _cm = import_module(f"{PKG}.config_migrations")
+    marker_applied = _cm.marker_applied
+    run_v120_migration = _cm.run_v120_migration
 
     async def _run():
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1564,7 +1590,7 @@ def test_hot_reload_with_provider_manager_bound_method_and_accelerator_proxy_cac
                 )
                 await p2.tag_im_request(ev, req2)
                 chunks2 = [c async for c in client.chat_stream(req2)]
-                assert chunks2[-1].usage["cached_tokens"] == 42000
+                assert _usage_get(chunks2[-1].usage, "cached_tokens") == 42000
                 assert captured[1]["extra_headers"]["X-Magpie-Effort"] == "low"
                 assert captured[1]["messages"][0] == captured[0]["messages"][0]
 
@@ -1665,14 +1691,14 @@ def test_v122_unlimited_ksm_delta_and_migration():
 
     # 3. One-time v1.2.2 migration: 12 -> 0, custom value preserved, WebUI accepts 0
     import tempfile
-    from plugins.kira_magpie_acp_cache.config_migrations import (
-        MIGRATION_KEY,
-        MIGRATION_KEY_V122,
-        has_pending_migrations,
-        marker_applied,
-        run_pending_migrations,
-        write_marker,
-    )
+    from importlib import import_module
+    _cm = import_module(f"{PKG}.config_migrations")
+    MIGRATION_KEY = _cm.MIGRATION_KEY
+    MIGRATION_KEY_V122 = _cm.MIGRATION_KEY_V122
+    has_pending_migrations = _cm.has_pending_migrations
+    marker_applied = _cm.marker_applied
+    run_pending_migrations = _cm.run_pending_migrations
+    write_marker = _cm.write_marker
 
     async def _run():
 
@@ -2118,6 +2144,58 @@ def test_v123_unified_session_lifecycle_events_and_race_guard():
 
     asyncio.run(_run())
 
+
+
+def test_stream_usage_shape_matches_running_core():
+    """流式产出的 usage 必须是**当前核心**能消费的形态。
+
+    3.4 及以前：dict（框架不读，插件自己用）
+    3.5.0 起：``core.provider.TokenUsage``，框架会执行 ``usage.merge(chunk.usage)``
+              ⇒ 给 dict 会 AttributeError（实测），给 dataclass 才安全。
+
+    同时锁住数值：message_start 的 input 与 message_delta 的 cache_read 都要合并进来。
+    """
+    from core.provider.llm_model import LLMResponse
+    from importlib import import_module
+    stream_anthropic_with_merged_usage = import_module(
+        f"{PKG}.stream_usage"
+    ).stream_anthropic_with_merged_usage
+
+    captured: list[dict] = []
+
+    class _Client:
+        def _build_client(self):
+            return _FakeAsyncAnthropic(captured, "hi", 42000)
+
+    async def _run():
+        chunks = [
+            c
+            async for c in stream_anthropic_with_merged_usage(
+                _Client(), {"model": "claude-test", "messages": [{"role": "user", "content": "x"}]}
+            )
+        ]
+        return chunks
+
+    chunks = asyncio.run(_run())
+    final = chunks[-1]
+    assert final.is_final, "最后一帧必须是 final"
+    # message_delta 的 input_tokens(3500) + cache_read(42000) 合并进 input（与线上口径一致）
+    assert _usage_get(final.usage, "input_tokens") == 45500, _usage_get(final.usage, "input_tokens")
+    assert _usage_get(final.usage, "output_tokens") == 80
+    assert _usage_get(final.usage, "cached_tokens") == 42000
+
+    try:
+        from core.provider.token_usage import TokenUsage
+
+        assert isinstance(final.usage, TokenUsage), type(final.usage)
+        merged = TokenUsage().merge(final.usage)
+        assert merged.input_tokens == 45500 and merged.cached_tokens == 42000
+        # 反向护栏：框架的 LLMResponse 也必须能直接吃下这个用量
+        resp = LLMResponse("x")
+        resp.usage = final.usage
+        assert resp.input_tokens == 45500 and resp.cached_tokens == 42000
+    except ImportError:
+        assert isinstance(final.usage, dict), type(final.usage)
 
 def test_real_plugin_manager_metadata_load():
     from core.plugin.manager import PLUGIN_CONFIG_DIR, PluginManager

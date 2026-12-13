@@ -41,9 +41,10 @@ from .matcher import (
 )
 from .patches import CircuitBreaker, PatchRegistry, install_patch
 from .stream_usage import stream_anthropic_with_merged_usage
+from .usage_shape import usage_values
 
 PLUGIN_ID = "kira_magpie_acp_cache"
-PLUGIN_VERSION = "1.2.3"
+PLUGIN_VERSION = "1.2.4"
 _CTX_ATTR = "_kira_magpie_acp_ctx"
 _ACTIVE_OWNER_ATTR = "__kira_magpie_acp_active__"
 _RELOAD_HANDOFF_TTL = 15.0
@@ -689,11 +690,18 @@ class MagpieACPCachePlugin(BasePlugin):
 
             text_parts: list[str] = []
             tool_acc: dict[int, dict[str, Any]] = {}
-            final_usage: dict[str, Any] | None = None
+            final_usage: Any = None  # 3.4: dict；3.5.0+: TokenUsage
             completed = False
 
             try:
                 if self.settings.fix_anthropic_stream_usage:
+                    # 两代都走本插件自己的合并实现：
+                    #   · 3.4 及以前：核心确实会丢 message_delta 里的 input/cache 用量；
+                    #   · 3.5.0 起：核心也修了，但两者的**请求构造不同**
+                    #     （核心走 copy(request)+回灌 extra_headers/extra_body/thinking，
+                    #      本插件走 _build_request_body 的整体 body）。
+                    #     为了不动线上请求体（缓存前缀），这里**保持一致**
+                    #     —— 只把产出的 usage 换成核心当前世代的形态。
                     stream_iter = stream_anthropic_with_merged_usage(client_self, body)
                 else:
                     wire_req = copy.copy(request)
@@ -730,10 +738,8 @@ class MagpieACPCachePlugin(BasePlugin):
 
                 breaker.record_ok()
                 if final_usage:
-                    self.ledger.record_usage(
-                        final_usage.get("input_tokens"),
-                        final_usage.get("cached_tokens"),
-                    )
+                    _in, _out, _cached = usage_values(final_usage)
+                    self.ledger.record_usage(_in, _cached)
                 if plan is not None and (completed or text_parts or tool_acc):
                     self.ledger.commit(
                         plan,
@@ -745,9 +751,9 @@ class MagpieACPCachePlugin(BasePlugin):
                     plan=plan,
                     effort=effort,
                     wire_msgs=len(wire_messages),
-                    input_tokens=final_usage.get("input_tokens") if final_usage else None,
-                    cached_tokens=final_usage.get("cached_tokens") if final_usage else None,
-                    output_tokens=final_usage.get("output_tokens") if final_usage else None,
+                    input_tokens=usage_values(final_usage)[0] if final_usage else None,
+                    cached_tokens=usage_values(final_usage)[2] if final_usage else None,
+                    output_tokens=usage_values(final_usage)[1] if final_usage else None,
                     status="ok",
                 )
             except BaseException as exc:
@@ -956,7 +962,7 @@ class MagpieACPCachePlugin(BasePlugin):
 
             text_parts: list[str] = []
             tool_acc: dict[int, dict[str, Any]] = {}
-            final_usage: dict[str, Any] | None = None
+            final_usage: Any = None  # 3.4: dict；3.5.0+: TokenUsage
             completed = False
 
             try:
@@ -983,10 +989,8 @@ class MagpieACPCachePlugin(BasePlugin):
 
                 breaker.record_ok()
                 if final_usage:
-                    self.ledger.record_usage(
-                        final_usage.get("input_tokens"),
-                        final_usage.get("cached_tokens"),
-                    )
+                    _in, _out, _cached = usage_values(final_usage)
+                    self.ledger.record_usage(_in, _cached)
                 if plan is not None and (completed or text_parts or tool_acc):
                     self.ledger.commit(
                         plan,
@@ -998,9 +1002,9 @@ class MagpieACPCachePlugin(BasePlugin):
                     plan=plan,
                     effort=effort,
                     wire_msgs=len(wire_messages),
-                    input_tokens=final_usage.get("input_tokens") if final_usage else None,
-                    cached_tokens=final_usage.get("cached_tokens") if final_usage else None,
-                    output_tokens=final_usage.get("output_tokens") if final_usage else None,
+                    input_tokens=usage_values(final_usage)[0] if final_usage else None,
+                    cached_tokens=usage_values(final_usage)[2] if final_usage else None,
+                    output_tokens=usage_values(final_usage)[1] if final_usage else None,
                     status="ok",
                 )
             except BaseException as exc:

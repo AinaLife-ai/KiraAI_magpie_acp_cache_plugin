@@ -1,7 +1,7 @@
 # Magpie 反重力缓存加速（`kira_magpie_acp_cache`）
 
 > 专为 **KiraAI** 搭配 **Magpie 本地 Antigravity CLI 插件（`agy-cli` / ACP）** 打造的一键提速与 Prompt Cache 保活插件。  
-> **作者**：`znq19` ｜ **适用框架**：KiraAI `>= 3.2.0`（已按最新 `v3.4.2` 规范开发与审计）
+> **作者**：`znq19` ｜ **适用框架**：KiraAI `>= 3.2.0`（已按最新 `v3.5.0` 规范开发与审计）
 
 ---
 
@@ -152,6 +152,26 @@ python data/plugins/kira_magpie_acp_cache/tests/test_acp_cache.py
 
 <details>
 <summary><b>更新日志 / Changelog（点击展开）</b></summary>
+
+### v1.2.4
+- **兼容 KiraAI 3.5.0 的流式用量新形态**：`LLMStreamChunk.usage` 从 dict 变为
+  `core.provider.TokenUsage`（frozen dataclass）。
+  - **读**（旧代码 `final_usage.get(...)`）：不是"少记一笔"——它在**流结束后**抛
+    `AttributeError`，整次 LLM 调用被判失败（`test_stream_usage_read_35.py` 在旧版复现）。
+  - **写**（产出 dict）：3.5.0 的 `BaseAgentExecutor` 会执行 `usage.merge(chunk.usage)`
+    ⇒ `'dict' object has no attribute 'input_tokens'`（webchat 流式/子代理路径）。
+  新增 `usage_shape.py`：读两代归一；写按核心版本产出（3.4 仍是 dict，逐字节等价；
+  3.5.0 产出 `TokenUsage`）。
+- **请求体一行未动（缓存前缀零影响）**：`fix_anthropic_stream_usage` 两代都保留
+  本插件自己的合并实现。原因不是"新旧核心语义不同"（3.5.0 也修了用量），
+  而是两者的**请求构造路径不同**（核心走 `copy(request)` + 回灌
+  `extra_headers/extra_body/thinking`，本插件走 `_build_request_body` 的整体 body）。
+  为保证线上请求（与缓存命中）与 3.4.x **逐字节一致**，不做路径切换。
+  实测：同一请求在 3.4.2 / 3.5.0 下、两条路径构造出的 Anthropic body
+  哈希完全相同（文本 / 系统提示 / 图片 / max_tokens 覆盖四种场景）。
+- 自检在 **3.2.0 / 3.4.2 / 3.5.0** 上均通过（新增
+  `test_stream_usage_shape_matches_running_core` 写侧形态/数值/merge 三重断言 +
+  `test_stream_usage_read_35.py` 读侧端到端）。
 
 ### v1.2.3
 - **统一监听 KiraAI 原生会话生命周期（取代冗余摘要猜测开关）**：

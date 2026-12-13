@@ -12,6 +12,8 @@ from typing import Any
 
 from core.provider.llm_model import LLMStreamChunk
 
+from .usage_shape import make_usage
+
 
 def merge_anthropic_usage(
     usage: dict[str, Any] | None,
@@ -146,11 +148,8 @@ async def stream_anthropic_with_merged_usage(
                     yield LLMStreamChunk(
                         is_final=True,
                         finish_reason=finish_reason_from_anthropic(stop_reason),
-                        usage={
-                            "input_tokens": input_tokens,
-                            "output_tokens": output_tokens,
-                            "cached_tokens": cached_tokens,
-                        },
+                        # 3.4: dict；3.5.0+: TokenUsage（框架会 merge，不能给 dict）
+                        usage=make_usage(input_tokens, output_tokens, cached_tokens),
                     )
     except AnthropicError as exc:
         raise ProviderAPIError(str(exc)) from exc
